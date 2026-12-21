@@ -65,6 +65,10 @@ powershell -ExecutionPolicy Bypass -File .\Build-LanguagePack.ps1
 - 只轉換 .NET 介面。說明檔（Help）與部分舊元件仍為原廠語言。
 - 重新安裝或更新 ROBOGUIDE 後，需要再執行一次。
 
+## 授權
+
+本專案的程式碼與腳本以 [MIT License](LICENSE) 授權。此授權只涵蓋本專案自己的程式碼，不包含 ROBOGUIDE 或任何 FANUC 的檔案。
+
 ## 聲明
 
 本專案為非官方工具，與 FANUC 無關。FANUC 與 ROBOGUIDE 為 FANUC CORPORATION 的商標。請依 ROBOGUIDE 的授權條款使用。
