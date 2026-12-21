@@ -46,13 +46,25 @@ Write-Host "   已產生：$out" -ForegroundColor Green
 
 if ($Install) {
     $dst = Join-Path $Bin 'zh-TW'
+    $fanucRoot = Split-Path (Split-Path $Bin -Parent) -Parent
+    $running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($fanucRoot, [StringComparison]::OrdinalIgnoreCase) }
+    if ($running) {
+        Write-Host '   ROBOGUIDE 正在執行，語言檔會被鎖住無法更新。' -ForegroundColor Yellow
+        Write-Host '   請先關閉 ROBOGUIDE，再重新執行一次。' -ForegroundColor Yellow
+        exit 1
+    }
     Write-Host "3. 安裝到 $dst（會要求系統管理員權限）..."
     $cmd = "New-Item -ItemType Directory -Force -Path '$dst' | Out-Null; Copy-Item -Path '$out\*.dll' -Destination '$dst' -Force"
     Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile', '-Command', $cmd
-    $n = @(Get-ChildItem $dst -Filter '*.dll' -ErrorAction SilentlyContinue).Count
-    if ($n -gt 0) {
-        Write-Host "   完成：已安裝 $n 個語言檔。重新開啟 ROBOGUIDE 即可看到繁體中文介面。" -ForegroundColor Green
+    # 逐一比對，確認真的有更新
+    $bad = @(Get-ChildItem $out -Filter '*.dll' | Where-Object {
+        $t = Join-Path $dst $_.Name
+        -not (Test-Path $t) -or (Get-FileHash $t).Hash -ne (Get-FileHash $_.FullName).Hash
+    })
+    if ($bad.Count -eq 0) {
+        Write-Host '   完成。重新開啟 ROBOGUIDE 即可看到繁體中文介面。' -ForegroundColor Green
     } else {
-        Write-Host '   安裝沒有完成（可能取消了系統管理員權限要求）。' -ForegroundColor Yellow
+        Write-Host "   有 $($bad.Count) 個檔案沒有更新成功（可能取消了系統管理員權限要求，或 ROBOGUIDE 仍在執行）。" -ForegroundColor Yellow
+        exit 1
     }
 }
