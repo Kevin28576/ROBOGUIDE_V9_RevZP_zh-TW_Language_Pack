@@ -70,74 +70,133 @@ static class Hant
         return t;
     }
 
+    // 用法: Hant.exe <語言> <ROBOGUIDE bin 資料夾> <輸出資料夾>
+    //   zh-TW : 由簡體中文 (bin\zh) 轉換為繁體中文
+    //   ja    : 使用原廠日文 (bin\ja)
+    //   en    : 使用主程式內建的英文資源
+    // 輸出的組件一律標為 zh-TW 文化，放到 bin\zh-TW 後，在繁體中文 Windows 上會優先被載入。
+    static int strings = 0, changed = 0;
+
     static int Main(string[] args)
     {
-        string src = args[0], dst = args[1];
+        if (args.Length < 3) { Console.WriteLine("用法: Hant.exe <zh-TW|ja|en> <bin> <out>"); return 2; }
+        string mode = args[0], bin = args[1], dst = args[2];
         Directory.CreateDirectory(dst);
-        var tw = new CultureInfo("zh-TW");
-        int files = 0, strings = 0, changed = 0, failed = 0;
+        int files = 0, failed = 0;
         var log = new StringBuilder();
 
-        foreach (var path in Directory.GetFiles(src, "*.resources.dll"))
+        if (mode == "zh-TW" || mode == "ja")
         {
-            try
+            string srcCulture = mode == "zh-TW" ? "zh" : "ja";
+            foreach (var path in Directory.GetFiles(Path.Combine(bin, srcCulture), "*.resources.dll"))
             {
-                var asm = Assembly.Load(File.ReadAllBytes(path));
-                var an = asm.GetName();
-                var name = new AssemblyName(an.Name) { Version = an.Version, CultureInfo = tw };
-                var ab = AppDomain.CurrentDomain.DefineDynamicAssembly(name, AssemblyBuilderAccess.Save, dst);
-                string fileName = an.Name + ".dll";
-                var mb = ab.DefineDynamicModule(an.Name, fileName);
-
-                foreach (var resName in asm.GetManifestResourceNames())
+                try
                 {
-                    var newName = resName.EndsWith(".zh.resources")
-                        ? resName.Substring(0, resName.Length - ".zh.resources".Length) + ".zh-TW.resources"
-                        : resName;
-                    var ms = new MemoryStream();
-                    using (var input = asm.GetManifestResourceStream(resName))
-                    {
-                        if (!resName.EndsWith(".resources")) { input.CopyTo(ms); }
-                        else
-                        {
-                            var rr = new ResourceReader(input);
-                            var rw = new ResourceWriter(ms);
-                            var keys = new List<string>();
-                            var e = rr.GetEnumerator();
-                            while (e.MoveNext()) keys.Add((string)e.Key);
-                            foreach (var k in keys)
-                            {
-                                string type; byte[] data;
-                                rr.GetResourceData(k, out type, out data);
-                                if (type == "ResourceTypeCode.String")
-                                {
-                                    string v = ReadString(data);
-                                    string h = ToHant(v);
-                                    strings++;
-                                    if (h != v) changed++;
-                                    rw.AddResource(k, h);
-                                }
-                                else rw.AddResourceData(k, type, data);
-                            }
-                            rw.Generate();
-                        }
-                    }
-                    ms.Position = 0;
-                    mb.DefineManifestResource(newName, ms, ResourceAttributes.Public);
+                    var asm = Assembly.Load(File.ReadAllBytes(path));
+                    var an = asm.GetName();
+                    var res = new List<KeyValuePair<string, Stream>>();
+                    foreach (var rn in asm.GetManifestResourceNames())
+                        res.Add(new KeyValuePair<string, Stream>(Rename(rn, "." + srcCulture + ".resources"), asm.GetManifestResourceStream(rn)));
+                    WriteSatellite(an.Name, an.Version, dst, res, mode == "zh-TW");
+                    files++;
                 }
-                ab.Save(fileName);
-                // DefineDynamicAssembly 產生的檔名就是 <Name>.dll，與原始檔名一致
-                files++;
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                log.AppendLine(Path.GetFileName(path) + ": " + ex.Message);
+                catch (Exception ex) { failed++; log.AppendLine(Path.GetFileName(path) + ": " + ex.Message); }
             }
         }
-        Console.WriteLine("files={0} strings={1} changed={2} failed={3}", files, strings, changed, failed);
+        else if (mode == "en")
+        {
+            // 以已存在的中文/日文衛星組件為清單，從對應的主程式取出英文（中性）資源
+            var sats = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in new[] { "zh", "ja" })
+            {
+                var d = Path.Combine(bin, c);
+                if (!Directory.Exists(d)) continue;
+                foreach (var p in Directory.GetFiles(d, "*.resources.dll"))
+                {
+                    var key = Path.GetFileName(p);
+                    if (!sats.ContainsKey(key)) sats[key] = p;
+                }
+            }
+            foreach (var kv in sats)
+            {
+                string baseName = kv.Key.Substring(0, kv.Key.Length - ".resources.dll".Length);
+                string main = Path.Combine(bin, baseName + ".dll");
+                if (!File.Exists(main)) main = Path.Combine(bin, baseName + ".exe");
+                if (!File.Exists(main)) continue;   // 未安裝的模組，不需要
+                try
+                {
+                    var sat = Assembly.Load(File.ReadAllBytes(kv.Value));
+                    var satNames = new HashSet<string>(sat.GetManifestResourceNames());
+                    var asm = Assembly.ReflectionOnlyLoadFrom(main);
+                    var res = new List<KeyValuePair<string, Stream>>();
+                    foreach (var rn in asm.GetManifestResourceNames())
+                    {
+                        if (!rn.EndsWith(".resources")) continue;
+                        string b = rn.Substring(0, rn.Length - ".resources".Length);
+                        if (!satNames.Contains(b + ".zh.resources") && !satNames.Contains(b + ".ja.resources")) continue;
+                        res.Add(new KeyValuePair<string, Stream>(b + ".zh-TW.resources", asm.GetManifestResourceStream(rn)));
+                    }
+                    if (res.Count == 0) continue;
+                    WriteSatellite(sat.GetName().Name, sat.GetName().Version, dst, res, false);
+                    files++;
+                }
+                catch (Exception ex) { failed++; log.AppendLine(kv.Key + ": " + ex.Message); }
+            }
+        }
+        else { Console.WriteLine("不支援的語言: " + mode); return 2; }
+
+        Console.WriteLine("mode={0} files={1} strings={2} changed={3} failed={4}", mode, files, strings, changed, failed);
         if (log.Length > 0) Console.WriteLine(log);
-        return failed == 0 ? 0 : 1;
+        return failed == 0 && files > 0 ? 0 : 1;
+    }
+
+    static string Rename(string resName, string suffix)
+    {
+        return resName.EndsWith(suffix)
+            ? resName.Substring(0, resName.Length - suffix.Length) + ".zh-TW.resources"
+            : resName;
+    }
+
+    static void WriteSatellite(string asmName, Version ver, string dst, List<KeyValuePair<string, Stream>> resources, bool toHant)
+    {
+        var name = new AssemblyName(asmName) { Version = ver, CultureInfo = new CultureInfo("zh-TW") };
+        var ab = AppDomain.CurrentDomain.DefineDynamicAssembly(name, AssemblyBuilderAccess.Save, dst);
+        string fileName = asmName + ".dll";
+        var mb = ab.DefineDynamicModule(asmName, fileName);
+        foreach (var r in resources)
+        {
+            var ms = new MemoryStream();
+            using (var input = r.Value)
+            {
+                if (!r.Key.EndsWith(".resources") || !toHant) { input.CopyTo(ms); }
+                else
+                {
+                    var rr = new ResourceReader(input);
+                    var rw = new ResourceWriter(ms);
+                    var keys = new List<string>();
+                    var e = rr.GetEnumerator();
+                    while (e.MoveNext()) keys.Add((string)e.Key);
+                    foreach (var k in keys)
+                    {
+                        string type; byte[] data;
+                        rr.GetResourceData(k, out type, out data);
+                        if (type == "ResourceTypeCode.String")
+                        {
+                            string v = ReadString(data);
+                            string h = ToHant(v);
+                            strings++;
+                            if (h != v) changed++;
+                            rw.AddResource(k, h);
+                        }
+                        else rw.AddResourceData(k, type, data);
+                    }
+                    rw.Generate();
+                }
+            }
+            ms.Position = 0;
+            mb.DefineManifestResource(r.Key, ms, ResourceAttributes.Public);
+        }
+        ab.Save(fileName);
     }
 
     // ResourceTypeCode.String 的原始資料：7-bit 長度前綴 + UTF-8
